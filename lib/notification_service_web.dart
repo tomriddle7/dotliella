@@ -1,16 +1,19 @@
-import 'package:universal_html/html.dart' as html;
+import 'dart:js_interop';
+import 'package:web/web.dart' as web;
 
-Future<void> initNotifications() async {}  // no-op on web
+Future<void> initNotifications() async {} // no-op on web
 
 Future<void> fireNotification(String name) async {
-  String? permission = html.Notification.permission;
+  String permission = web.Notification.permission;
   if (permission != 'granted') {
-    permission = await html.Notification.requestPermission();
+    permission = (await web.Notification.requestPermission().toDart).toDart;
   }
   if (permission == 'granted') {
-    html.Notification(
+    web.Notification(
       '생일 축하드려요! 🎉',
-      body: '오늘은 $name님의 생일입니다. 행복한 하루 보내세요!',
+      web.NotificationOptions(
+        body: '오늘은 $name님의 생일입니다. 행복한 하루 보내세요!',
+      ),
     );
   }
 }
@@ -21,4 +24,4 @@ Future<void> scheduleNotification({
   required String body,
   required String imagePath,
   required dynamic scheduledDate,
-}) async {}  // no-op on web
+}) async {} // no-op on web

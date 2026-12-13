@@ -1,19 +1,30 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
+import 'package:flutter_timezone/flutter_timezone.dart';
 
 import 'notification_service_mobile.dart'
-if (dart.library.html) 'notification_service_web.dart';
+    if (dart.library.js_interop) 'notification_service_web.dart';
+
+Future<void> _configureLocalTimeZone() async {
+  tz.initializeTimeZones();
+  try {
+    final currentTimeZone = await FlutterTimezone.getLocalTimezone();
+    tz.setLocalLocation(tz.getLocation(currentTimeZone.identifier));
+  } catch (e) {
+    debugPrint('로컬 타임존 설정 실패, 기본값(Asia/Seoul) 사용: $e');
+    tz.setLocalLocation(tz.getLocation('Asia/Seoul'));
+  }
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  tz.initializeTimeZones();
-  tz.setLocalLocation(tz.getLocation('Asia/Seoul'));
+  await _configureLocalTimeZone();
 
   await initNotifications();
   await checkAndShowBirthdayNotifications();
@@ -24,21 +35,15 @@ void main() async {
 Future<void> checkAndShowBirthdayNotifications() async {
   try {
     final String response =
-    await rootBundle.loadString('assets/data/members.json');
+        await rootBundle.loadString('assets/data/members.json');
     final List<dynamic> data = json.decode(response);
 
-    DateTime now = DateTime.now();
+    final DateTime now = DateTime.now();
 
-    for (var member in data) {
-      String name = member['name'];
-      String birthdayStr = member['birthday'];
-
-      List<String> dateParts = birthdayStr.split('-');
-      int month = int.parse(dateParts[dateParts.length - 2]);
-      int day = int.parse(dateParts.last);
-
-      if (now.month == month && now.day == day) {
-        await fireNotification(name);
+    for (final item in data) {
+      final member = IdolMember.fromJson(item as Map<String, dynamic>);
+      if (now.month == member.birthMonth && now.day == member.birthDay) {
+        await fireNotification(member.name);
       }
     }
   } catch (e) {
@@ -101,8 +106,9 @@ class _MyHomePageState extends State<MyHomePage> {
 
   List<IdolMember> nijidongList = [];
   bool isLoading = true;
+  String? errorMessage;
 
-  late PageController _pageController;
+  PageController? _pageController;
   final ValueNotifier<int> _currentPageNotifier = ValueNotifier<int>(0);
   final ValueNotifier<DateTime> _currentTimeNotifier =
   ValueNotifier<DateTime>(DateTime.now());
@@ -117,7 +123,7 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   void dispose() {
     _timer?.cancel();
-    _pageController.dispose();
+    _pageController?.dispose();
     _currentPageNotifier.dispose();
     _currentTimeNotifier.dispose();
     super.dispose();
@@ -126,25 +132,44 @@ class _MyHomePageState extends State<MyHomePage> {
   Future<void> _loadMembersData() async {
     try {
       final String jsonString =
-      await rootBundle.loadString('assets/data/members.json');
+          await rootBundle.loadString('assets/data/members.json');
+      if (!mounted) return;
+
       final List<dynamic> jsonData = jsonDecode(jsonString);
 
       nijidongList =
           jsonData.map((data) => IdolMember.fromJson(data)).toList();
 
-      int nearestIndex = _getNearestBirthdayIndex();
+      final int nearestIndex = _getNearestBirthdayIndex();
+      _pageController?.dispose();
       _pageController = PageController(initialPage: nearestIndex);
       _currentPageNotifier.value = nearestIndex;
 
       setState(() {
         isLoading = false;
+        errorMessage = null;
       });
 
       _startTimer();
       _scheduleBirthdayNotifications();
     } catch (e) {
       debugPrint('데이터를 불러오는데 실패했습니다: $e');
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = '데이터를 불러오는데 실패했습니다.';
+      });
     }
+  }
+
+  DateTime _getNextBirthday(IdolMember member, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    var nextBirthday = DateTime(now.year, member.birthMonth, member.birthDay);
+    if (nextBirthday.isBefore(today)) {
+      nextBirthday =
+          DateTime(now.year + 1, member.birthMonth, member.birthDay);
+    }
+    return nextBirthday;
   }
 
   int _getNearestBirthdayIndex() {
@@ -154,22 +179,15 @@ class _MyHomePageState extends State<MyHomePage> {
     final today = DateTime(now.year, now.month, now.day);
 
     int nearestIndex = 0;
-    int minDays = 9999;
+    Duration? minDuration;
 
     for (int i = 0; i < nijidongList.length; i++) {
       final member = nijidongList[i];
-      DateTime nextBirthday =
-      DateTime(now.year, member.birthMonth, member.birthDay);
+      final nextBirthday = _getNextBirthday(member, now);
+      final difference = nextBirthday.difference(today);
 
-      if (nextBirthday.isBefore(today)) {
-        nextBirthday =
-            DateTime(now.year + 1, member.birthMonth, member.birthDay);
-      }
-
-      final difference = nextBirthday.difference(today).inDays;
-
-      if (difference < minDays) {
-        minDays = difference;
+      if (minDuration == null || difference < minDuration) {
+        minDuration = difference;
         nearestIndex = i;
       }
     }
@@ -177,30 +195,26 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 
   void _startTimer() {
+    _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       _currentTimeNotifier.value = DateTime.now();
     });
   }
 
   String _getDDayString(IdolMember member, DateTime now) {
-    var birthday = DateTime(now.year, member.birthMonth, member.birthDay);
-    var difference = now.difference(birthday);
-
-    if (difference.inSeconds >= 0 && difference.inSeconds < 86400) {
+    if (now.month == member.birthMonth && now.day == member.birthDay) {
       return '생일이에요!\n축하합니다!';
     }
 
-    if (difference.inSeconds >= 86400) {
-      birthday = DateTime(now.year + 1, member.birthMonth, member.birthDay);
-      difference = now.difference(birthday);
-    }
+    final nextBirthday = _getNextBirthday(member, now);
+    final remaining = nextBirthday.difference(now);
 
-    int diffDay = difference.inDays.abs();
-    int diffHour = 23 - now.hour;
-    int diffMinute = 59 - now.minute;
-    int diffSecond = 59 - now.second;
+    final int diffDay = remaining.inDays;
+    final int diffHour = remaining.inHours % 24;
+    final int diffMinute = remaining.inMinutes % 60;
+    final int diffSecond = remaining.inSeconds % 60;
 
-    return '${diffDay}일 ${diffHour.toString().padLeft(2, '0')}:${diffMinute.toString().padLeft(2, '0')}:${diffSecond.toString().padLeft(2, '0')}';
+    return '$diffDay일 ${diffHour.toString().padLeft(2, '0')}:${diffMinute.toString().padLeft(2, '0')}:${diffSecond.toString().padLeft(2, '0')}';
   }
 
   Future<void> _scheduleBirthdayNotifications() async {
@@ -295,6 +309,34 @@ class _MyHomePageState extends State<MyHomePage> {
       );
     }
 
+    if (errorMessage != null || _pageController == null) {
+      return Scaffold(
+        backgroundColor: Colors.lightBlueAccent,
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Text(
+                errorMessage ?? '데이터를 불러오는데 실패했습니다.',
+                style: const TextStyle(color: Colors.white, fontSize: 18),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    isLoading = true;
+                    errorMessage = null;
+                  });
+                  _loadMembersData();
+                },
+                child: const Text('다시 시도'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       backgroundColor: Colors.lightBlueAccent,
       body: Stack(
@@ -311,9 +353,6 @@ class _MyHomePageState extends State<MyHomePage> {
               }
 
               final member = nijidongList[index];
-              final dummyDate =
-              DateTime(2024, member.birthMonth, member.birthDay);
-              final weekdayStr = birthWeekday[dummyDate.weekday - 1];
 
               return Stack(
                 alignment: Alignment.center,
@@ -325,36 +364,39 @@ class _MyHomePageState extends State<MyHomePage> {
                     color: const Color.fromRGBO(255, 255, 255, 0.5),
                     colorBlendMode: BlendMode.modulate,
                   ),
-                  Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Row(
+                  ValueListenableBuilder<DateTime>(
+                    valueListenable: _currentTimeNotifier,
+                    builder: (context, now, child) {
+                      final nextBirthday = _getNextBirthday(member, now);
+                      final weekdayStr = birthWeekday[nextBirthday.weekday - 1];
+
+                      return Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
-                          Image.asset(member.image),
-                          Text(
-                            '${member.birthMonth}월\n${member.birthDay}일\n($weekdayStr)',
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 45),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              Image.asset(member.image),
+                              Text(
+                                '${member.birthMonth}월\n${member.birthDay}일\n($weekdayStr)',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 45),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 20.0),
-                      ValueListenableBuilder<DateTime>(
-                        valueListenable: _currentTimeNotifier,
-                        builder: (context, now, child) {
-                          return Text(
+                          const SizedBox(height: 20.0),
+                          Text(
                             _getDDayString(member, now),
                             style: const TextStyle(
                                 color: Colors.white,
                                 fontWeight: FontWeight.w700,
                                 fontSize: 48),
-                          );
-                        },
-                      ),
-                    ],
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ],
               );

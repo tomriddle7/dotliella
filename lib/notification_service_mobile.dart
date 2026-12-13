@@ -27,14 +27,24 @@ Future<void> initNotifications() async {
   }
 }
 
-// ✨ 에셋 이미지를 임시 파일로 복사하는 헬퍼 함수
+// 에셋 이미지를 앱 지원 디렉터리에 영구 저장하는 헬퍼 함수
 Future<String> _saveImageToFile(String assetPath) async {
   final ByteData byteData = await rootBundle.load(assetPath);
-  final Directory tempDir = await getTemporaryDirectory();
-  final String fileName = assetPath.split('/').last; // 파일명만 추출
-  final File file = File('${tempDir.path}/$fileName');
+  final Directory supportDir = await getApplicationSupportDirectory();
+  final Directory imageDir =
+      Directory('${supportDir.path}/notification_images');
+  if (!await imageDir.exists()) {
+    await imageDir.create(recursive: true);
+  }
+  final String fileName = assetPath.split('/').last;
+  final File file = File('${imageDir.path}/$fileName');
 
-  await file.writeAsBytes(byteData.buffer.asUint8List(byteData.offsetInBytes, byteData.lengthInBytes));
+  await file.writeAsBytes(
+    byteData.buffer.asUint8List(
+      byteData.offsetInBytes,
+      byteData.lengthInBytes,
+    ),
+  );
   return file.path;
 }
 
@@ -63,7 +73,7 @@ Future<void> scheduleNotification({
   required tz.TZDateTime scheduledDate,
 }) async {
 
-  // 1. 이미지를 기기 임시 폴더로 복사
+  // 1. 이미지를 앱 영구 저장 폴더로 복사
   final String localImagePath = await _saveImageToFile(imagePath);
 
   // 2. 안드로이드 알림 스타일 설정 (펼쳤을 땐 큰 이미지, 접혔을 땐 작은 아이콘)
